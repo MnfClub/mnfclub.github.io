@@ -1004,38 +1004,6 @@ function designNeedsThumbnailUpgrade(item) {
   return true;
 }
 
-// Admin tool for handling existing heavy images safely: fetches the design's
-// current full-resolution cover image once, compresses it into a lightweight
-// thumbnail, and stores it — without touching the full-resolution gallery
-// used by the detail modal.
-async function adminRegenerateThumbnail(designId) {
-  if (!isAdminUser()) return;
-  const item = allDesigns.find(d => String(d.id) === String(designId));
-  if (!item) return;
-
-  const sourceUrl = item.full_url || item.thumb_url;
-  if (!sourceUrl) return;
-
-  showToast("Generating lightweight thumbnail...", 2500);
-  try {
-    const resp = await fetch(sourceUrl);
-    if (!resp.ok) throw new Error("Could not fetch source image.");
-    const blob = await resp.blob();
-    const sourceFile = new File([blob], "source.jpg", { type: blob.type || "image/jpeg" });
-    const thumbUrl = await uploadMedia(sourceFile, "design-thumbs");
-
-    const existingThumbs = getDesignCardThumbs(item);
-    const nextThumbs = [thumbUrl, ...existingThumbs.slice(1)];
-
-    await sb.from("designs").update({ thumb_url: thumbUrl, gallery_thumb_urls: nextThumbs }).eq("id", designId);
-    saveLocalThumbGallery(designId, nextThumbs);
-    await fetchShowcaseData();
-    showToast("Thumbnail generated!", 2000);
-  } catch (err) {
-    showToast(err.message || "Failed to generate thumbnail.", 3000);
-  }
-}
-
 function renderSingleBadgeGlowText(badge) {
   if (!badge || badge === "None") return "";
   if (badge === "Founder") return `<span class="text-xs title-text-founder">Founder</span>`;
@@ -1657,7 +1625,9 @@ async function uploadMedia(file, folder) {
 
   const ext = (uploadFile.name.split(".").pop() || "jpg").toLowerCase();
   const filePath = `${currentSessionUser.id}/${folder}/${Date.now()}_${Math.random().toString(36).substring(2, 7)}.${ext}`;
-  const { error } = await sb.storage.from(BUCKET_NAME).upload(filePath, uploadFile);
+  // Each file path is unique (timestamp + random suffix) and never overwritten,
+  // so caching it for a year is safe and cuts repeat-view Cached Egress a lot.
+  const { error } = await sb.storage.from(BUCKET_NAME).upload(filePath, uploadFile, { cacheControl: "31536000", upsert: false });
   if (error) throw error;
   const { data } = sb.storage.from(BUCKET_NAME).getPublicUrl(filePath);
   return data.publicUrl;
@@ -1947,7 +1917,7 @@ function flipCardPhoto(event, designId, delta) {
   event.stopPropagation();
   const item = allDesigns.find(d => String(d.id) === String(designId));
   if (!item) return;
-  const imgs = getDesignCardThumbs(item);
+  const imgs = getDesignImages(item);
   if (imgs.length <= 1) return;
   const current = cardSlideIndexes[designId] || 0;
   const next = (current + delta + imgs.length) % imgs.length;
@@ -1959,7 +1929,7 @@ function setCardPhotoIndex(event, designId, idx) {
   event.stopPropagation();
   const item = allDesigns.find(d => String(d.id) === String(designId));
   if (!item) return;
-  const imgs = getDesignCardThumbs(item);
+  const imgs = getDesignImages(item);
   cardSlideIndexes[designId] = idx;
   updateCardImageInPlace(designId, imgs, idx);
 }
@@ -2663,6 +2633,68 @@ function renderAdminDashboard() {
   renderAdminArticles();
 }
 
+// Admin tool for handling existing heavy images safely: fetches every
+// full-resolution image already in the design's gallery once, compresses
+// each into a lightweight thumbnail, and stores the full set — without
+// touching the full-resolution gallery used by the detail modal.
+async function adminRegenerateThumbnail(designId, options = {}) {
+  if (!isAdminUser()) return false;
+  const { silent = false } = options;
+  const item = allDesigns.find(d => String(d.id) === String(designId));
+  if (!item) return false;
+
+  const fullImages = getDesignImages(item);
+  if (!fullImages.length) return false;
+
+  if (!silent) showToast("Generating lightweight thumbnails...", 2500);
+  try {
+    const newThumbs = [];
+    for (const sourceUrl of fullImages) {
+      const resp = await fetch(sourceUrl);
+      if (!resp.ok) throw new Error("Could not fetch source image.");
+      const blob = await resp.blob();
+      const sourceFile = new File([blob], "source.jpg", { type: blob.type || "image/jpeg" });
+      const thumbUrl = await uploadMedia(sourceFile, "design-thumbs");
+      newThumbs.push(thumbUrl);
+    }
+
+    await sb.from("designs").update({ thumb_url: newThumbs[0], gallery_thumb_urls: newThumbs }).eq("id", designId);
+    saveLocalThumbGallery(designId, newThumbs);
+    if (!silent) {
+      await fetchShowcaseData();
+      showToast("Thumbnails generated!", 2000);
+    }
+    return true;
+  } catch (err) {
+    if (!silent) showToast(err.message || "Failed to generate thumbnails.", 3000);
+    return false;
+  }
+}
+
+// One-time bulk migration: regenerates lightweight thumbnails for every old
+// design still missing them, one at a time (sequential, to avoid hammering
+// Storage), then refreshes the showcase once at the end.
+async function adminBackfillAllThumbnails() {
+  if (!isAdminUser()) return;
+  const targets = allDesigns.filter(d => designNeedsThumbnailUpgrade(d));
+  if (targets.length === 0) {
+    showToast("All designs already have lightweight thumbnails.", 2500);
+    return;
+  }
+  if (!confirm(`Generate lightweight thumbnails for ${targets.length} old design(s)? This runs one at a time and may take a while.`)) return;
+
+  let done = 0;
+  let failed = 0;
+  for (const item of targets) {
+    showToast(`Backfilling thumbnails: ${done + failed + 1} / ${targets.length}...`, 60000);
+    const ok = await adminRegenerateThumbnail(item.id, { silent: true });
+    if (ok) done++; else failed++;
+  }
+
+  await fetchShowcaseData();
+  showToast(`Backfill complete: ${done} updated, ${failed} failed.`, 4000);
+}
+
 function openInspectorModalById(designId) {
   const item = allDesigns.find(d => String(d.id) === String(designId));
   if (!item) return;
@@ -2883,6 +2915,7 @@ function updateOwnerActionsVisibility() {
 
 function renderModalGallery() {
   const fullImgEl = elById("modalFullImage");
+  const spinnerEl = elById("modalImageLoadingSpinner");
   const prevBtn = elById("modalPrevSlideBtn");
   const nextBtn = elById("modalNextSlideBtn");
   const dotsEl = elById("modalGalleryDots");
@@ -2890,6 +2923,7 @@ function renderModalGallery() {
 
   if (!modalImages.length) {
     if (fullImgEl) fullImgEl.removeAttribute("src");
+    if (spinnerEl) spinnerEl.classList.add("hidden");
     if (counterEl) counterEl.textContent = "0 / 0";
     if (prevBtn) prevBtn.classList.add("hidden");
     if (nextBtn) nextBtn.classList.add("hidden");
@@ -2898,7 +2932,25 @@ function renderModalGallery() {
   }
 
   modalSlideIndex = Math.min(Math.max(modalSlideIndex, 0), modalImages.length - 1);
-  if (fullImgEl) fullImgEl.src = modalImages[modalSlideIndex];
+  const targetUrl = modalImages[modalSlideIndex];
+
+  // Only triggers a real network fetch when the slide actually changes to a
+  // new URL — re-selecting the same slide (or re-opening the same design in
+  // the same session) never re-requests an image that's already loaded.
+  if (fullImgEl && fullImgEl.src !== targetUrl) {
+    if (spinnerEl) spinnerEl.classList.remove("hidden");
+    fullImgEl.classList.add("opacity-0");
+    fullImgEl.onload = () => {
+      fullImgEl.classList.remove("opacity-0");
+      if (spinnerEl) spinnerEl.classList.add("hidden");
+    };
+    fullImgEl.onerror = () => {
+      if (spinnerEl) spinnerEl.classList.add("hidden");
+    };
+    fullImgEl.src = targetUrl;
+  } else if (spinnerEl) {
+    spinnerEl.classList.add("hidden");
+  }
 
   const hasMulti = modalImages.length > 1;
   if (prevBtn) prevBtn.classList.toggle("hidden", !hasMulti);
@@ -3098,14 +3150,21 @@ async function saveEditedDesign(e) {
     let updateRes = await query;
     if (updateRes.error) {
       const fallbackFields = { ...updatedFields };
-      delete fallbackFields.gallery_urls;
       delete fallbackFields.gallery_thumb_urls;
       let fallbackQuery = sb.from("designs").update(fallbackFields).eq("id", activeInspectedDesign.id);
       if (!isAdminUser()) {
         fallbackQuery = fallbackQuery.eq("user_id", currentSessionUser.id);
       }
-      const retryRes = await fallbackQuery;
-      if (retryRes.error) throw retryRes.error;
+      let retryRes = await fallbackQuery;
+      if (retryRes.error) {
+        delete fallbackFields.gallery_urls;
+        let fallbackQuery2 = sb.from("designs").update(fallbackFields).eq("id", activeInspectedDesign.id);
+        if (!isAdminUser()) {
+          fallbackQuery2 = fallbackQuery2.eq("user_id", currentSessionUser.id);
+        }
+        retryRes = await fallbackQuery2;
+        if (retryRes.error) throw retryRes.error;
+      }
     }
 
     saveLocalGallery(activeInspectedDesign.id, finalImgs);

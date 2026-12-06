@@ -602,8 +602,14 @@
           <h3 class="text-lg font-bold text-secondary">All Designs &amp; Priority Subscription</h3>
           <p class="text-xs text-on-surface-variant font-mono mt-0.5">Set Priority duration in Hours or Days for paid/featured subscriptions.</p>
         </div>
-        <input id="adminDesignsSearchInput" type="text" oninput="renderAdminDashboard()" placeholder="Search design, category or creator..."
-          class="rounded-lg bg-surface-container-low border border-white/15 px-3 py-1.5 text-xs font-mono text-on-surface focus:border-secondary focus:ring-0 outline-none" />
+        <div class="flex items-center gap-2 flex-wrap">
+          <input id="adminDesignsSearchInput" type="text" oninput="renderAdminDashboard()" placeholder="Search design, category or creator..."
+            class="rounded-lg bg-surface-container-low border border-white/15 px-3 py-1.5 text-xs font-mono text-on-surface focus:border-secondary focus:ring-0 outline-none" />
+          <button type="button" onclick="adminBackfillAllThumbnails()"
+            class="px-3 py-1.5 rounded-lg bg-sky-400/20 border border-sky-400/40 text-sky-300 font-mono text-xs font-bold hover:bg-sky-400/30 transition cursor-pointer">
+            Backfill Old Thumbnails
+          </button>
+        </div>
       </div>
       <div id="adminAllDesignsList" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4"></div>
     </div>
@@ -800,7 +806,10 @@
 
       <div class="lg:col-span-7 bg-[#020b14] p-4 flex flex-col justify-between border-b lg:border-b-0 lg:border-r border-white/10 gap-3">
         <div class="relative flex-1 flex items-center justify-center overflow-auto min-h-[300px]">
-          <img id="modalFullImage" src="" alt="Design" class="max-w-full max-h-[58vh] object-contain rounded-lg transition-transform duration-200 select-none" />
+          <div id="modalImageLoadingSpinner" class="hidden absolute inset-0 flex items-center justify-center z-20 pointer-events-none">
+            <div class="w-10 h-10 rounded-full border-3 border-secondary/25 border-t-secondary animate-spin"></div>
+          </div>
+          <img id="modalFullImage" src="" alt="Design" class="max-w-full max-h-[58vh] object-contain rounded-lg transition-opacity transition-transform duration-200 select-none" />
 
           <button id="modalPrevSlideBtn" type="button" onclick="stepModalSlide(-1)"
             class="hidden absolute left-2 top-1/2 -translate-y-1/2 w-9 h-9 rounded-full bg-black/75 hover:bg-black/95 border border-white/20 text-white flex items-center justify-center transition">
