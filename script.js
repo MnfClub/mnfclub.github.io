@@ -941,6 +941,24 @@ function getDesignImages(item) {
 }
 
 // ==================== Lightweight Card Thumbnails ====================
+// A URL only counts as a real lightweight thumbnail if it was actually
+// produced by the "design-thumbs" upload pipeline. Legacy rows published
+// before that pipeline existed have thumb_url === full_url (the raw
+// .png/.jpg), which must never be mistaken for a safe card image.
+function isLightweightThumbUrl(url) {
+  return typeof url === "string" && url.includes("/design-thumbs/");
+}
+
+// Inline data URI (zero network requests) shown on a card while a design
+// has no safe lightweight thumbnail yet — never a URL that could resolve
+// to a multi-hundred-KB/MB image.
+const CARD_THUMB_PLACEHOLDER = "data:image/svg+xml;utf8," + encodeURIComponent(
+  '<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300">' +
+  '<rect width="100%" height="100%" fill="#122131"/>' +
+  '<text x="50%" y="50%" font-family="monospace" font-size="13" fill="#5b6b7d" text-anchor="middle" dominant-baseline="middle">Thumbnail pending</text>' +
+  '</svg>'
+);
+
 // Separate, tightly-compressed thumbnail gallery used for card/grid browsing.
 // Only the full-resolution gallery (getDesignImages) is loaded once a design
 // is actually opened in the detail modal, keeping grid browsing cheap.
@@ -984,26 +1002,23 @@ function getDesignCardThumbs(item) {
     localMap[String(item.id)].forEach(addUrl);
   }
 
-  // Legacy designs published before thumbnails existed: fall back to the
-  // single cover thumb_url (never the full-resolution gallery) so cards
-  // never pull a multi-megabyte image. If even that is missing, the card
-  // renders without an image until "Backfill Old Thumbnails" runs.
-  if (list.length === 0 && item.thumb_url) return [item.thumb_url];
-  return list;
+  // Only keep entries that were actually produced by the thumbnail
+  // pipeline — discards any stale/mistaken full-size URL that slipped in.
+  const safeList = list.filter(isLightweightThumbUrl);
+  if (safeList.length > 0) return safeList;
+
+  // Legacy designs published before thumbnails existed: thumb_url itself is
+  // only usable as a fallback if it's a real lightweight thumb. Never fall
+  // back to a raw full-resolution .png/.jpg — return nothing instead, and
+  // the card renders a zero-byte placeholder until "Backfill Old
+  // Thumbnails" runs.
+  if (isLightweightThumbUrl(item.thumb_url)) return [item.thumb_url];
+  return [];
 }
 
 function designNeedsThumbnailUpgrade(item) {
   if (!item) return false;
-  if (Array.isArray(item.gallery_thumb_urls) && item.gallery_thumb_urls.length > 0) return false;
-  if (typeof item.gallery_thumb_urls === "string" && item.gallery_thumb_urls.trim()) {
-    try {
-      const parsed = JSON.parse(item.gallery_thumb_urls);
-      if (Array.isArray(parsed) && parsed.length > 0) return false;
-    } catch {}
-  }
-  const localMap = getLocalThumbGalleryMap();
-  if (item.id && Array.isArray(localMap[String(item.id)]) && localMap[String(item.id)].length > 0) return false;
-  return true;
+  return getDesignCardThumbs(item).length === 0;
 }
 
 function renderSingleBadgeGlowText(badge) {
@@ -2009,9 +2024,10 @@ function buildDesignCardElement(item, creator, options = {}) {
   // loads once the design is opened in the detail modal.
   const imgs = getDesignCardThumbs(item);
   const activeIdx = Math.min(cardSlideIndexes[item.id] || 0, Math.max(imgs.length - 1, 0));
-  // Never falls through to item.full_url here — cards must only ever
-  // request thumbnail-sized bytes, never the full-resolution image.
-  const currentImg = imgs[activeIdx] || item.thumb_url || "";
+  // getDesignCardThumbs guarantees every URL here is a real lightweight
+  // thumbnail — never the full-resolution .png/.jpg. If none exists yet,
+  // fall back to a zero-byte inline placeholder instead of any network URL.
+  const currentImg = imgs[activeIdx] || CARD_THUMB_PLACEHOLDER;
 
   const neonGlowClass = getCardNeonGlowClass(getPrimaryBadge(creator));
   const card = document.createElement("div");
