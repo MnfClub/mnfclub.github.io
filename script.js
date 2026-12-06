@@ -613,7 +613,7 @@ function renderCreatorPortfolio() {
     id: activePortfolioCreatorId,
     display_name: "MNF Creator",
     contact: "N/A",
-    avatar_url: "logo.jpg",
+    avatar_url: "logo.webp",
     badge: "None"
   };
 
@@ -624,7 +624,7 @@ function renderCreatorPortfolio() {
   }
   applyShowcaseFrameGlow(badge, activePortfolioCreatorId);
 
-  document.getElementById("portfolioCreatorAvatar").src = creator.avatar_url || "logo.jpg";
+  document.getElementById("portfolioCreatorAvatar").src = creator.avatar_url || "logo.webp";
   setHtml("portfolioCreatorRoleFrame", renderRoleFrameOverlay(creator));
   const nameEl = document.getElementById("portfolioCreatorName");
   nameEl.textContent = creator.display_name || "MNF Creator";
@@ -985,8 +985,10 @@ function getDesignCardThumbs(item) {
   }
 
   // Legacy designs published before thumbnails existed: fall back to the
-  // full-resolution images rather than showing nothing.
-  if (list.length === 0) return getDesignImages(item);
+  // single cover thumb_url (never the full-resolution gallery) so cards
+  // never pull a multi-megabyte image. If even that is missing, the card
+  // renders without an image until "Backfill Old Thumbnails" runs.
+  if (list.length === 0 && item.thumb_url) return [item.thumb_url];
   return list;
 }
 
@@ -1438,7 +1440,7 @@ function renderNavControls() {
   const area = document.getElementById("navAuthArea");
   if (currentSessionUser) {
     const displayName = currentProfile?.display_name || "Creator";
-    const avatarUrl = currentProfile?.avatar_url || "logo.jpg";
+    const avatarUrl = currentProfile?.avatar_url || "logo.webp";
     const hasUnreadAdmin = isAdminUser() && hasAdminRedDotAlert();
     const adminBtnHtml = isAdminUser()
       ? `<button type="button" onclick="openAdminPage()"
@@ -1569,13 +1571,22 @@ async function signOutUser() {
 // Cached Egress usage. Non-images, SVGs, and already-small images pass through
 // untouched; any failure falls back to the original file so uploads never break.
 function getCompressionSettingsForFolder(folder) {
-  if (folder === "avatars") return { maxDim: 512, quality: 0.85 };
-  if (folder === "chat-images") return { maxDim: 1280, quality: 0.8 };
-  if (folder === "design-thumbs") return { maxDim: 420, quality: 0.68 }; // lightweight card thumbnail
-  return { maxDim: 1600, quality: 0.8 }; // full-resolution design gallery images (modal/zoom)
+  if (folder === "avatars") return { maxDim: 512, quality: 0.85, format: "webp" };
+  if (folder === "chat-images") return { maxDim: 1280, quality: 0.8, format: "webp" };
+  // Lightweight card thumbnail: 400px wide WebP, target ~30-60KB.
+  if (folder === "design-thumbs") return { maxDim: 400, quality: 0.70, format: "webp" };
+  // Full modal/zoom view: never keep raw 4K/PNG uploads — re-encode to a
+  // 1280px-wide WebP, target ~150-250KB.
+  return { maxDim: 1280, quality: 0.82, format: "webp" };
 }
 
-function compressImageFile(file, { maxDim = 1600, quality = 0.8 } = {}) {
+// Resizes AND re-encodes every uploaded image to WebP client-side, before it
+// ever reaches Supabase Storage. Images already narrower than maxDim are not
+// upscaled, but are still re-encoded to WebP at the target quality — a raw
+// 4K PNG never survives untouched just because it happened to be small in
+// one dimension. Falls back to the original file if the browser can't
+// produce a smaller/encodable blob (very old browsers, corrupt image, etc.).
+function compressImageFile(file, { maxDim = 1280, quality = 0.82, format = "webp" } = {}) {
   return new Promise((resolve) => {
     if (!file || !file.type || !file.type.startsWith("image/") || file.type === "image/svg+xml") {
       resolve(file);
@@ -1586,13 +1597,10 @@ function compressImageFile(file, { maxDim = 1600, quality = 0.8 } = {}) {
       const img = new Image();
       img.onload = () => {
         const { width, height } = img;
-        if (width <= maxDim && height <= maxDim) {
-          resolve(file);
-          return;
-        }
-        const scale = Math.min(maxDim / width, maxDim / height);
+        const scale = Math.min(1, maxDim / Math.max(width, height));
         const targetW = Math.max(1, Math.round(width * scale));
         const targetH = Math.max(1, Math.round(height * scale));
+        const mime = format === "webp" ? "image/webp" : "image/jpeg";
         try {
           const canvas = document.createElement("canvas");
           canvas.width = targetW;
@@ -1601,9 +1609,18 @@ function compressImageFile(file, { maxDim = 1600, quality = 0.8 } = {}) {
           ctx.drawImage(img, 0, 0, targetW, targetH);
           canvas.toBlob((blob) => {
             if (!blob) { resolve(file); return; }
+            // Some browsers silently fall back to PNG if they can't encode
+            // WebP — trust blob.type (the bytes actually produced), not the
+            // mime we asked for, so the file extension never lies.
+            const actualType = blob.type || mime;
+            const ext = actualType === "image/webp" ? "webp" : (actualType === "image/png" ? "png" : "jpg");
             const baseName = file.name.replace(/\.(png|jpe?g|webp|gif|bmp)$/i, "");
-            resolve(new File([blob], `${baseName}.jpg`, { type: "image/jpeg" }));
-          }, "image/jpeg", quality);
+            if (blob.size >= file.size && actualType === file.type) {
+              resolve(file);
+              return;
+            }
+            resolve(new File([blob], `${baseName}.${ext}`, { type: actualType }));
+          }, mime, quality);
         } catch {
           resolve(file);
         }
@@ -1992,7 +2009,9 @@ function buildDesignCardElement(item, creator, options = {}) {
   // loads once the design is opened in the detail modal.
   const imgs = getDesignCardThumbs(item);
   const activeIdx = Math.min(cardSlideIndexes[item.id] || 0, Math.max(imgs.length - 1, 0));
-  const currentImg = imgs[activeIdx] || item.thumb_url || item.full_url;
+  // Never falls through to item.full_url here — cards must only ever
+  // request thumbnail-sized bytes, never the full-resolution image.
+  const currentImg = imgs[activeIdx] || item.thumb_url || "";
 
   const neonGlowClass = getCardNeonGlowClass(getPrimaryBadge(creator));
   const card = document.createElement("div");
@@ -2059,7 +2078,7 @@ function buildDesignCardElement(item, creator, options = {}) {
     </div>
 
     <div class="p-3 border-t border-white/10 flex items-center gap-2.5 ${getCreatorCardGlowClass(badge, item.user_id)}">
-      <img src="${creator.avatar_url || 'logo.jpg'}" alt="${creator.display_name}" class="w-8 h-8 rounded-lg object-cover border border-white/30 shrink-0 bg-black/40" />
+      <img src="${creator.avatar_url || 'logo.webp'}" alt="${creator.display_name}" class="w-8 h-8 rounded-lg object-cover border border-white/30 shrink-0 bg-black/40" />
       <div class="overflow-hidden space-y-0.5">
         <div class="flex items-center gap-2 flex-wrap">
           <span class="font-bold text-xs ${getEffectiveNeonClass(badge, item.user_id)} truncate">${creator.display_name}</span>
@@ -2089,7 +2108,7 @@ function renderRecentActivity() {
 
   grid.innerHTML = "";
   recentItems.forEach(item => {
-    const creator = profilesMap[item.user_id] || { display_name: "MNF Designer", contact: "N/A", avatar_url: "logo.jpg", badge: "None" };
+    const creator = profilesMap[item.user_id] || { display_name: "MNF Designer", contact: "N/A", avatar_url: "logo.webp", badge: "None" };
     grid.appendChild(buildDesignCardElement(item, creator, { showExpiryBadge: true }));
   });
 }
@@ -2123,7 +2142,7 @@ function renderShowcase() {
     priorityLabel.textContent = `${activePriorityItems.length} Active`;
     priorityGrid.innerHTML = "";
     activePriorityItems.forEach(item => {
-      const creator = profilesMap[item.user_id] || { display_name: "MNF Designer", contact: "N/A", avatar_url: "logo.jpg", badge: "None" };
+      const creator = profilesMap[item.user_id] || { display_name: "MNF Designer", contact: "N/A", avatar_url: "logo.webp", badge: "None" };
       priorityGrid.appendChild(buildDesignCardElement(item, creator, { forceGold: true, showExpiryBadge: true }));
     });
   } else {
@@ -2162,7 +2181,7 @@ function renderShowcase() {
         : `No designs published in "${category}" yet.`;
     } else {
       items.forEach(item => {
-        const creator = profilesMap[item.user_id] || { display_name: "MNF Designer", contact: "N/A", avatar_url: "logo.jpg", badge: "None" };
+        const creator = profilesMap[item.user_id] || { display_name: "MNF Designer", contact: "N/A", avatar_url: "logo.webp", badge: "None" };
         grid.appendChild(buildDesignCardElement(item, creator, { showExpiryBadge: true }));
       });
     }
@@ -2327,7 +2346,7 @@ function renderAdminDashboard() {
         <div class="flex flex-wrap items-center justify-between gap-4">
           <div class="flex items-center gap-3 min-w-0">
             <div class="role-frame-wrap shrink-0">
-              <img src="${p.avatar_url || 'logo.jpg'}" alt="${p.display_name}"
+              <img src="${p.avatar_url || 'logo.webp'}" alt="${p.display_name}"
                 class="w-11 h-11 rounded-xl object-cover cursor-pointer hover:ring-2 hover:ring-secondary transition ${getImgBannerFrameClass(activeBanner)}"
                 onclick="adminOpenCreatorProfile('${p.id}')" title="Click to view profile" />
               <div>${renderRoleFrameOverlay(p)}</div>
@@ -2421,7 +2440,7 @@ function renderAdminDashboard() {
         return `
           <div class="bg-surface-container-low border border-amber-400/25 rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-3">
             <div class="flex items-center gap-3 min-w-0">
-              <img src="${p.avatar_url || 'logo.jpg'}" alt="${p.display_name}" class="w-10 h-10 rounded-lg object-cover border border-amber-400/30 shrink-0 bg-black/40" />
+              <img src="${p.avatar_url || 'logo.webp'}" alt="${p.display_name}" class="w-10 h-10 rounded-lg object-cover border border-amber-400/30 shrink-0 bg-black/40" />
               <div class="min-w-0">
                 <div class="font-bold text-sm text-on-surface truncate">${p.display_name || "No Name"}</div>
                 <div class="text-[11px] font-mono text-amber-300 font-bold">💰 ${balance.toLocaleString()} MNF Coins</div>
@@ -2698,7 +2717,7 @@ async function adminBackfillAllThumbnails() {
 function openInspectorModalById(designId) {
   const item = allDesigns.find(d => String(d.id) === String(designId));
   if (!item) return;
-  const creator = profilesMap[item.user_id] || { display_name: "MNF Designer", contact: "N/A", avatar_url: "logo.jpg", badge: "None" };
+  const creator = profilesMap[item.user_id] || { display_name: "MNF Designer", contact: "N/A", avatar_url: "logo.webp", badge: "None" };
   showShowcaseView();
   openInspectorModal(item, creator, cardSlideIndexes[item.id] || 0);
 }
@@ -2982,7 +3001,7 @@ function selectModalSlide(idx) {
 
 function openInspectorModal(item, creator, startIndex = 0) {
   if (!item) return;
-  creator = creator || profilesMap[item.user_id] || { display_name: "MNF Creator", contact: "N/A", avatar_url: "logo.jpg", badge: "None" };
+  creator = creator || profilesMap[item.user_id] || { display_name: "MNF Creator", contact: "N/A", avatar_url: "logo.webp", badge: "None" };
 
   activeInspectedDesign = item;
   activeInspectedCreator = creator;
@@ -3015,7 +3034,7 @@ function openInspectorModal(item, creator, startIndex = 0) {
   setClass("modalDesignerName", `font-bold text-sm ${getEffectiveNeonClass(badge, item.user_id)} truncate`);
   setHtml("modalDesignerBadgeText", renderTitleGlowText(creator));
   setText("modalDesignerDiscord", creator.contact ? `Discord: ${creator.contact}` : "Discord: Not Listed");
-  setSrc("modalDesignerAvatar", creator.avatar_url || "logo.jpg");
+  setSrc("modalDesignerAvatar", creator.avatar_url || "logo.webp");
   setHtml("modalDesignerRoleFrame", renderRoleFrameOverlay(creator));
 
   updateOwnerActionsVisibility();
@@ -3298,7 +3317,7 @@ function renderExpServicesGrid() {
   }
 
   grid.innerHTML = sorted.map(item => {
-    const creator = profilesMap[item.user_id] || { display_name: "Exper", avatar_url: "logo.jpg", badge: "Exper", contact: "N/A" };
+    const creator = profilesMap[item.user_id] || { display_name: "Exper", avatar_url: "logo.webp", badge: "Exper", contact: "N/A" };
     const badge = getPrimaryBadge(creator);
     const stars = getExpServiceStars(item);
     const isPriority = isExpPriorityActive(item);
@@ -3307,7 +3326,7 @@ function renderExpServicesGrid() {
       <div class="exp-service-card rounded-xl overflow-hidden p-5 space-y-3 ${isPriority ? "featured-card" : ""}">
         ${isPriority ? `<div class="luxury-promoted-badge inline-flex items-center gap-1">👑 PROMOTED</div>` : ""}
         <div class="flex items-center gap-3">
-          <img src="${creator.avatar_url || 'logo.jpg'}" alt="${creator.display_name}" class="w-12 h-12 rounded-xl object-cover border border-emerald-400/50 shrink-0 bg-black/40" />
+          <img src="${creator.avatar_url || 'logo.webp'}" alt="${creator.display_name}" class="w-12 h-12 rounded-xl object-cover border border-emerald-400/50 shrink-0 bg-black/40" />
           <div class="min-w-0 space-y-0.5">
             <div class="flex items-center gap-2 flex-wrap">
               <span class="font-bold text-sm ${getEffectiveNeonClass(badge, item.user_id)} truncate">${creator.display_name}</span>
@@ -3655,7 +3674,7 @@ function openCustomerInbox() {
     listEl.innerHTML = `<div class="text-xs font-mono text-on-surface-variant text-center py-8">No registered users yet.</div>`;
   } else {
     listEl.innerHTML = sorted.map(uid => {
-      const profile = profilesMap[uid] || { display_name: "User", avatar_url: "logo.jpg" };
+      const profile = profilesMap[uid] || { display_name: "User", avatar_url: "logo.webp" };
       const online = isUserOnline(uid);
       const unread = getUnreadCountFrom(uid);
 
@@ -3670,7 +3689,7 @@ function openCustomerInbox() {
         <div onclick="closeCustomerInbox(); markThreadSeen('${uid}'); requireProfileBeforeMessage(() => openDirectMessage('${uid}'))"
           class="bg-surface-container-low border ${unread > 0 ? "border-sky-400/60" : "border-emerald-400/30"} hover:border-emerald-300 rounded-xl p-3.5 flex items-center gap-3 cursor-pointer transition">
           <div class="relative shrink-0">
-            <img src="${profile.avatar_url || 'logo.jpg'}" alt="${profile.display_name}" class="w-10 h-10 rounded-lg object-cover border border-emerald-400/40" />
+            <img src="${profile.avatar_url || 'logo.webp'}" alt="${profile.display_name}" class="w-10 h-10 rounded-lg object-cover border border-emerald-400/40" />
             <span class="status-dot ${online ? "online" : "offline"} absolute -bottom-0.5 -right-0.5 ring-2 ring-surface-container-low"></span>
           </div>
           <div class="min-w-0 flex-1">
@@ -3749,17 +3768,17 @@ function renderAdminUserChatsMonitor() {
 
   container.innerHTML = threads.map(([key, msgs]) => {
     const ids = key.split("_");
-    const p1 = profilesMap[ids[0]] || { display_name: "User 1", avatar_url: "logo.jpg" };
-    const p2 = profilesMap[ids[1]] || { display_name: "User 2", avatar_url: "logo.jpg" };
+    const p1 = profilesMap[ids[0]] || { display_name: "User 1", avatar_url: "logo.webp" };
+    const p2 = profilesMap[ids[1]] || { display_name: "User 2", avatar_url: "logo.webp" };
     const lastMsg = msgs[msgs.length - 1];
     return `
       <div ondblclick="openAdminChatViewer('${key}')"
         class="bg-surface-container-low border border-orange-400/30 hover:border-orange-300 rounded-xl p-4 space-y-2 cursor-pointer select-none transition">
         <div class="flex items-center gap-2">
-          <img src="${p1.avatar_url || 'logo.jpg'}" class="w-8 h-8 rounded-lg object-cover border border-orange-400/30 shrink-0" />
+          <img src="${p1.avatar_url || 'logo.webp'}" class="w-8 h-8 rounded-lg object-cover border border-orange-400/30 shrink-0" />
           <span class="text-xs font-bold text-on-surface truncate">${p1.display_name}</span>
           <span class="text-xs text-on-surface-variant">↔</span>
-          <img src="${p2.avatar_url || 'logo.jpg'}" class="w-8 h-8 rounded-lg object-cover border border-orange-400/30 shrink-0" />
+          <img src="${p2.avatar_url || 'logo.webp'}" class="w-8 h-8 rounded-lg object-cover border border-orange-400/30 shrink-0" />
           <span class="text-xs font-bold text-on-surface truncate">${p2.display_name}</span>
         </div>
         <div class="text-xs text-on-surface-variant line-clamp-1 bg-black/25 rounded-lg p-2">
@@ -3969,7 +3988,7 @@ function renderAdminExpServices() {
     return `
       <div class="bg-surface-container-low border ${isFeat ? "border-amber-400/70" : "border-emerald-400/30"} rounded-xl p-4 space-y-3">
         <div class="flex items-center gap-3">
-          <img src="${creator.avatar_url || 'logo.jpg'}" class="w-10 h-10 rounded-lg object-cover border border-emerald-400/40 shrink-0" />
+          <img src="${creator.avatar_url || 'logo.webp'}" class="w-10 h-10 rounded-lg object-cover border border-emerald-400/40 shrink-0" />
           <div class="min-w-0">
             <div class="font-bold text-sm text-on-surface truncate">${creator.display_name}</div>
             <div class="text-[11px] font-mono text-on-surface-variant">${Number(item.price || 0).toLocaleString()} cash mnfclub • ★ ${stars}</div>
@@ -4199,12 +4218,12 @@ function renderBulkDiscountPanel() {
   }
 
   container.innerHTML = creatorIds.map(uid => {
-    const p = profilesMap[uid] || { display_name: "Creator", avatar_url: "logo.jpg" };
+    const p = profilesMap[uid] || { display_name: "Creator", avatar_url: "logo.webp" };
     const count = designsInCat.filter(d => d.user_id === uid).length;
     return `
       <label class="flex items-center gap-3 p-2 rounded-lg hover:bg-white/5 cursor-pointer transition">
         <input type="checkbox" class="bulk-discount-check w-4 h-4 rounded bg-surface-container-low border border-white/15 text-emerald-400 focus:ring-0 cursor-pointer" value="${uid}" checked />
-        <img src="${p.avatar_url || 'logo.jpg'}" class="w-8 h-8 rounded-lg object-cover border border-emerald-400/30 shrink-0" />
+        <img src="${p.avatar_url || 'logo.webp'}" class="w-8 h-8 rounded-lg object-cover border border-emerald-400/30 shrink-0" />
         <div class="min-w-0">
           <div class="font-bold text-xs text-on-surface truncate">${p.display_name}</div>
           <div class="text-[10px] font-mono text-on-surface-variant">${count} design${count !== 1 ? "s" : ""} in ${cat}</div>

@@ -6,9 +6,9 @@
   <title>MNF DESIGNS | Exclusive Creator Showcase</title>
 
   <!-- Title Bar / Tab Icon (Logo) -->
-  <link rel="icon" type="image/jpeg" href="logo.jpg" />
-  <link rel="shortcut icon" type="image/jpeg" href="logo.jpg" />
-  <link rel="apple-touch-icon" href="logo.jpg" />
+  <link rel="icon" type="image/webp" href="logo.webp" />
+  <link rel="shortcut icon" type="image/webp" href="logo.webp" />
+  <link rel="apple-touch-icon" href="logo.webp" />
 
   <!-- Google Analytics -->
   <script async src="https://www.googletagmanager.com/gtag/js?id=G-VE1TTV52NL"></script>
@@ -22,7 +22,9 @@
   <!-- Tailwind CSS & Supabase SDK -->
   <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet" />
+  <!-- Subsetted to only the glyphs this page actually uses (13 icons) instead of
+       the full ~1.1MB variable icon set — add a name here if a new icon is used. -->
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@24,400,0,0&amp;icon_names=login,bolt,add_photo_alternate,link,chat,badge,arrow_back,inbox,chevron_left,chevron_right,download,image,newspaper&amp;display=swap" rel="stylesheet" />
   <link href="https://fonts.googleapis.com/css2?family=Geist:wght@100..900&amp;family=JetBrains+Mono:wght@100..900&amp;display=swap" rel="stylesheet" />
 
   <script id="tailwind-config">
@@ -104,7 +106,7 @@
   <nav class="bg-[#051424]/95 backdrop-blur-md sticky top-0 z-40 border-b border-white/10 shadow-sm">
     <div class="flex justify-between items-center px-4 md:px-8 py-3.5 max-w-7xl mx-auto w-full gap-3">
       <a href="#" onclick="resetToAgeGate(event)" title="Refresh & re-verify age" class="flex items-center gap-3 group shrink-0">
-        <img src="logo.jpg" alt="MNF DESIGNS" class="w-9 h-9 rounded-lg object-cover border border-secondary/30 shrink-0" onerror="this.style.display='none'" />
+        <img src="logo.webp" alt="MNF DESIGNS" class="w-9 h-9 rounded-lg object-cover border border-secondary/30 shrink-0" onerror="this.style.display='none'" />
         <span class="text-xl font-black tracking-tight bg-gradient-to-r from-secondary to-tertiary bg-clip-text text-transparent group-hover:brightness-110 transition">
           MNF DESIGNS
         </span>
@@ -197,7 +199,7 @@
             <span class="font-mono text-[10px] text-sky-300 uppercase tracking-wider font-bold block">Creator Profile Card</span>
             <div class="flex items-center gap-3.5">
               <div class="role-frame-wrap shrink-0">
-                <img id="portfolioCreatorAvatar" src="logo.jpg" alt="Creator Avatar" class="w-16 h-16 rounded-xl object-cover border border-sky-400/70 bg-black/40" />
+                <img id="portfolioCreatorAvatar" src="logo.webp" alt="Creator Avatar" class="w-16 h-16 rounded-xl object-cover border border-sky-400/70 bg-black/40" />
                 <div id="portfolioCreatorRoleFrame"></div>
               </div>
               <div class="min-w-0 space-y-1">
@@ -245,7 +247,7 @@
 
         <div id="studioCreatorCardBox" class="blue-neon-card rounded-xl p-4 flex items-center gap-4">
           <div class="role-frame-wrap shrink-0">
-            <img id="studioAvatarImg" src="logo.jpg" alt="Avatar" class="w-16 h-16 rounded-xl object-cover border-2 border-sky-400/70 bg-black/40" />
+            <img id="studioAvatarImg" src="logo.webp" alt="Avatar" class="w-16 h-16 rounded-xl object-cover border-2 border-sky-400/70 bg-black/40" />
             <div id="studioRoleFrame"></div>
           </div>
           <div class="space-y-1.5 overflow-hidden">
@@ -898,7 +900,7 @@
             <div class="flex flex-wrap items-center justify-between gap-3">
               <div class="flex items-center gap-3 min-w-0">
                 <div class="role-frame-wrap shrink-0">
-                  <img id="modalDesignerAvatar" src="logo.jpg" alt="Designer Avatar" class="w-12 h-12 rounded-xl object-cover border border-sky-400/70 bg-black/40" />
+                  <img id="modalDesignerAvatar" src="logo.webp" alt="Designer Avatar" class="w-12 h-12 rounded-xl object-cover border border-sky-400/70 bg-black/40" />
                   <div id="modalDesignerRoleFrame"></div>
                 </div>
                 <div class="overflow-hidden space-y-1">
@@ -1160,7 +1162,7 @@
   <footer id="siteFooter" class="bg-[#051424] text-on-surface border-t border-white/5 py-10 mt-14">
     <div class="max-w-7xl mx-auto px-4 md:px-8 flex flex-col md:flex-row justify-between items-center gap-6 text-center md:text-left">
       <div class="flex items-center gap-3">
-        <img src="logo.jpg" alt="Logo" class="w-8 h-8 rounded-lg object-cover border border-secondary/30" onerror="this.style.display='none'" />
+        <img src="logo.webp" alt="Logo" class="w-8 h-8 rounded-lg object-cover border border-secondary/30" onerror="this.style.display='none'" />
         <div>
           <span class="font-black text-sm tracking-wide bg-gradient-to-r from-secondary to-tertiary bg-clip-text text-transparent block">
             MNF DESIGNS
