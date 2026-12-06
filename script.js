@@ -942,11 +942,14 @@ function getDesignImages(item) {
 
 // ==================== Lightweight Card Thumbnails ====================
 // A URL only counts as a real lightweight thumbnail if it was actually
-// produced by the "design-thumbs" upload pipeline. Legacy rows published
-// before that pipeline existed have thumb_url === full_url (the raw
-// .png/.jpg), which must never be mistaken for a safe card image.
+// produced by the current "design-thumbs" compression pipeline: it must
+// live in the design-thumbs folder AND be a .webp file. Older pipeline
+// versions sometimes skipped compression entirely for already-small-
+// dimension images and uploaded the raw original (.png/.jpg) straight into
+// the design-thumbs folder — those must NOT be trusted just because the
+// folder matches, or legacy multi-hundred-KB/MB PNGs keep loading on cards.
 function isLightweightThumbUrl(url) {
-  return typeof url === "string" && url.includes("/design-thumbs/");
+  return typeof url === "string" && url.includes("/design-thumbs/") && /\.webp(\?|$)/i.test(url);
 }
 
 // Inline data URI (zero network requests) shown on a card while a design
@@ -1211,6 +1214,14 @@ function setCreatorExtras(profileId, patch) {
 
 let currentSessionUser = null;
 let currentProfile = null;
+// undefined = no session handled yet; otherwise the last processed
+// session's user id (or null for signed-out), used to dedupe redundant
+// handleSessionState calls (e.g. the SDK firing onAuthStateChange
+// immediately with the same session we just processed via getSession()).
+let lastHandledSessionUserId;
+// Coalesces concurrent fetchShowcaseData() calls into a single network
+// round-trip instead of firing the same three queries multiple times.
+let fetchShowcaseDataPromise = null;
 let allDesigns = [];
 let profilesMap = {};
 let cardSlideIndexes = {};
@@ -1310,8 +1321,10 @@ async function init() {
   setupCategorySelects();
   renderCategoryFilters();
   updateApprovalModeUI();
-  await fetchShowcaseData();
-  renderArticlesPublic();
+  // No direct fetchShowcaseData() call here — handleSessionState() below
+  // (via getSession(), then confirmed/updated by onAuthStateChange) always
+  // ends with a fetchShowcaseData() call, so this would just be a second,
+  // redundant designs/profiles/exp_services round-trip on every page load.
   checkHashCreatorRoute();
 
   window.addEventListener("hashchange", checkHashCreatorRoute);
@@ -1367,6 +1380,17 @@ function setupCategorySelects() {
 }
 
 async function handleSessionState(session) {
+  const nextUserId = session?.user?.id || null;
+  // Supabase fires onAuthStateChange immediately with the current session
+  // right after we subscribe (on top of our own getSession() call above),
+  // and again on routine token refresh — none of those are an actual
+  // sign-in/sign-out, so skip re-running the full profile/showcase fetch
+  // pipeline when the user hasn't actually changed.
+  if (lastHandledSessionUserId !== undefined && lastHandledSessionUserId === nextUserId) {
+    return;
+  }
+  lastHandledSessionUserId = nextUserId;
+
   currentSessionUser = session?.user || null;
   renderNavControls();
   updateChatFabVisibility();
@@ -1903,26 +1927,40 @@ async function publishDesign(e) {
 }
 
 async function fetchShowcaseData() {
-  const [profilesRes, designsRes, expRes] = await Promise.all([
-    sb.from("profiles").select("*"),
-    sb.from("designs").select("*").order("created_at", { ascending: false }),
-    sb.from("exp_services").select("*").order("created_at", { ascending: false }).then(r => r).catch(() => ({ data: [] }))
-  ]);
+  // If a fetch is already in flight, join it instead of firing a second,
+  // redundant round-trip for designs/profiles/exp_services. Once it
+  // resolves (or fails) the next call starts a brand new fetch — this only
+  // dedupes overlapping calls, it never serves stale/cached data forever.
+  if (fetchShowcaseDataPromise) return fetchShowcaseDataPromise;
 
-  profilesMap = {};
-  if (profilesRes.data) {
-    profilesRes.data.forEach(p => { profilesMap[p.id] = p; });
-  }
+  fetchShowcaseDataPromise = (async () => {
+    const [profilesRes, designsRes, expRes] = await Promise.all([
+      sb.from("profiles").select("*"),
+      sb.from("designs").select("*").order("created_at", { ascending: false }),
+      sb.from("exp_services").select("*").order("created_at", { ascending: false }).then(r => r).catch(() => ({ data: [] }))
+    ]);
 
-  allDesigns = designsRes.data || [];
-  allExpServices = (expRes && expRes.data) || [];
-  renderNavControls();
-  renderShowcase();
-  renderExpServicesGrid();
-  renderArticlesPublic();
-  if (activePortfolioCreatorId) renderCreatorPortfolio();
-  if (isAdminUser() && !document.getElementById("adminPageView").classList.contains("hidden")) {
-    renderAdminDashboard();
+    profilesMap = {};
+    if (profilesRes.data) {
+      profilesRes.data.forEach(p => { profilesMap[p.id] = p; });
+    }
+
+    allDesigns = designsRes.data || [];
+    allExpServices = (expRes && expRes.data) || [];
+    renderNavControls();
+    renderShowcase();
+    renderExpServicesGrid();
+    renderArticlesPublic();
+    if (activePortfolioCreatorId) renderCreatorPortfolio();
+    if (isAdminUser() && !document.getElementById("adminPageView").classList.contains("hidden")) {
+      renderAdminDashboard();
+    }
+  })();
+
+  try {
+    await fetchShowcaseDataPromise;
+  } finally {
+    fetchShowcaseDataPromise = null;
   }
 }
 
